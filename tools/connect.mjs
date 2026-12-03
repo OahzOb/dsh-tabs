@@ -628,5 +628,24 @@ await test('the local stop program reaches the same record on Windows', async ()
 	assert.match(decoded, /HOST stopped/u)
 })
 
+await test('a host this process may not signal is still reported alive', () => {
+	// A persistent host started by an ssh session runs under an elevated token, and
+	// `process.kill(pid, 0)` against it throws EPERM. Reading that as dead made the
+	// local tab disown a host the ensure had just adopted (2026-12-03).
+	const denied = () => {
+		const error = new Error('denied')
+		error.code = 'EPERM'
+		throw error
+	}
+	const gone = () => {
+		const error = new Error('gone')
+		error.code = 'ESRCH'
+		throw error
+	}
+	assert.equal(connect.pidAlive(4242, denied), true, 'EPERM was read as dead')
+	assert.equal(connect.pidAlive(4242, gone), false, 'a missing pid was read as alive')
+	assert.equal(connect.pidAlive(4242, () => {}), true, 'a signalable pid was read as dead')
+})
+
 console.log(`\n${String(passes)} checks passed${failures.length === 0 ? '' : `, ${String(failures.length)} failed`}`)
 if (failures.length > 0) process.exitCode = 1

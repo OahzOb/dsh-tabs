@@ -46,7 +46,7 @@ const TARGET = join(ROOT, 'docs', 'contract.json')
 const TOOL = `tools/${basename(__filename)}`
 
 /** The schema version of this document itself, not of the protocol. */
-const CONTRACT_VERSION = 2
+const CONTRACT_VERSION = 3
 
 /**
  * A readiness line in the exact shape `dsh web --no-open --port 0` prints, captured
@@ -354,15 +354,41 @@ const contract = {
 			readiness: 'dsh web: <url> — the existing readiness line, printed after the HOST line'
 		},
 
-		// Adoption identity is three independent facts, because a pid is recycled and
-		// a port can belong to something else: the pid is alive, `ps`/CIM says it is
-		// still a Harness, and the recorded port accepts a connection.
+		// Adoption identity is independent facts, because a pid is recycled and a port
+		// can belong to something else: the pid is alive, the platform says whether it
+		// is still a Harness, and the recorded port accepts a connection.
+		//
+		// **A platform that cannot read the command line has not answered the
+		// second question.** A Windows host started by an ssh session runs in session
+		// 0 under the account's elevated token, and a non-elevated reader gets an
+		// empty `CommandLine` for it. Treating that as "not a Harness" deleted a live
+		// host's record on 2026-12-03 (see `recovery` below). The rule is "contains
+		// ` web ` when readable"; pid, image name and port still have to agree, and
+		// the token is what the client will actually present.
 		identity: {
 			pid: 'alive (`kill -0` / `Get-CimInstance Win32_Process`)',
-			commandLine: 'contains ` web `',
+			commandLine: 'contains ` web ` when the platform exposes it; an unreadable command line is unknown, not a denial (a host started in another logon session)',
 			port: 'accepts a loopback connection',
 			not: 'a timestamp is not evidence, and neither is the record alone'
 		},
+
+		// What the ensure does when a record is gone but a host is not. The old order
+		// removed the record before proving it could start a replacement; a failed
+		// start then left a live Harness that no client could adopt or stop, holding
+		// the log open against every later attempt. A second client that implements
+		// only the happy path will reproduce that state.
+		recovery: {
+			when: 'the record is missing or no longer identifies a live host, and a host is still running against this home',
+			source: 'the log\'s last readiness line (port and token), the listening socket\'s owner (pid), and the process image name',
+			proof: 'the token must still answer on loopback (`GET /?token=…` below 400) before the record is rewritten; the redirect is not followed, because the probe keeps no cookie jar and the redirected request would be a 401',
+			written: 'a fresh record for the recovered pid, with `started` set to the recovery time',
+			printed: '`HOST adopted pid=<n> …` — the host existed before this connection'
+		},
+
+		// The other half of the same ordering. A detached launch has no parent to reap
+		// it, so a failure after `Win32_Process.Create` kills the tree it created
+		// rather than leaving an unrecorded host behind.
+		startFailure: 'if the program fails after creating the launcher, it kills that process tree before reporting `HOST error`',
 
 		// One ensure at a time per home. Two connections that both see "no host"
 		// would otherwise both start one.
@@ -371,7 +397,13 @@ const contract = {
 			acquire: 'POSIX `mkdir`; Windows `New-Item -ItemType Directory`',
 			waitMs: remote.HOST_LOCK_WAIT_MS,
 			staleAfterMs: 120_000,
-			release: 'the ensure program removes it, including on failure (`trap … EXIT` / `finally`)'
+			// **Released before the readiness line, not only in the exit path.** The
+			// client stops the ensure as soon as it has the URL — on Windows it kills
+			// the PowerShell — so a release that only ran in `finally`/`trap` was
+			// skipped on every successful connect, and the next one waited 30 s and
+			// failed with "another connection is starting this host" (measured
+			// 2026-12-03). The exit handler remains as the fallback for failures.
+			release: 'explicitly before the readiness line, with the `trap … EXIT` / `finally` as the fallback'
 		},
 
 		budgets: {

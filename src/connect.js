@@ -1248,15 +1248,38 @@ function localHostArgv(program, platform = process.platform) {
 	return { command: 'bash', args: ['-lic', program] }
 }
 
+/**
+ * Whether a pid still names a process, including one this process may not signal.
+ *
+ * **`EPERM` is "alive", and that distinction is load-bearing here.** A persistent
+ * host started by an ssh session runs in Windows session 0 under the account's
+ * elevated token; a non-elevated `process.kill(pid, 0)` against it throws
+ * `EPERM`, which is the OS saying "it exists and you may not touch it". Reading
+ * that as dead made the local tab believe its adopted host had gone (measured
+ * 2026-12-03 on the same host the ensure had just adopted). Only `ESRCH` — no such
+ * process — is a negative answer.
+ *
+ * @param pid - the recorded pid.
+ * @param kill - the signal function, injectable so the branch can be tested.
+ * @returns whether something holds the pid.
+ */
+function pidAlive(pid, kill = process.kill) {
+	try {
+		// Signal 0 asks the OS whether the pid exists without sending anything.
+		kill(pid, 0)
+		return true
+	} catch (error) {
+		return error?.code === 'EPERM'
+	}
+}
+
 /** The recorded local host, when the record still names a live process. */
-function localHostAlive() {
+function localHostAlive(options = {}) {
 	try {
 		const home = process.env.DSH_HOME === undefined || process.env.DSH_HOME === '' ? join(homedir(), '.dsh') : process.env.DSH_HOME
 		const record = JSON.parse(readFileSync(join(home, remote.HOST_DIR, remote.HOST_RECORD_FILE), 'utf8'))
 		if (!Number.isInteger(record.pid)) return false
-		// Signal 0 asks the OS whether the pid exists without sending anything.
-		process.kill(record.pid, 0)
-		return true
+		return pidAlive(record.pid, options.kill)
 	} catch {
 		return false
 	}
@@ -1376,4 +1399,4 @@ async function stopHost(device, platform = 'posix', options = {}) {
 	return stopPersistentHost(chosen.device, platform, sshExecutable(), onLine, authEnvFor(chosen.device, options))
 }
 
-module.exports = { sshExecutable, freePort, waitForLocalPort, waitForHttpReady, awaitReady, readableStderr, readyUrl: remote.readyUrl, detectPlatform, resolveAddress, connectRemote, connectLocal, connectLocalPersistent, stopLocalHost, localHostArgv, localHostAlive, stopHost, localVersion, SSH_FAILURE, HTTP_READY_TIMEOUT_MS, APP_MOUNT }
+module.exports = { sshExecutable, freePort, waitForLocalPort, waitForHttpReady, awaitReady, readableStderr, readyUrl: remote.readyUrl, detectPlatform, resolveAddress, connectRemote, connectLocal, connectLocalPersistent, stopLocalHost, localHostArgv, localHostAlive, pidAlive, stopHost, localVersion, SSH_FAILURE, HTTP_READY_TIMEOUT_MS, APP_MOUNT }

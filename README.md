@@ -919,9 +919,11 @@ the log. So nothing here steals a Session. Instead:
 
 - a host writes `~/.dsh/dsh-tabs/host.json` (or under `DSH_HOME` when the device
   names one) with `{version, pid, port, token, started}`;
-- a connect **adopts** a recorded host whose pid is alive, whose command line still
-  says `dsh … web`, and whose port accepts a connection — three facts, because a
-  pid is recycled and a port can belong to something else;
+- a connect **adopts** a recorded host whose pid is alive, whose image is a node
+  process still running `dsh … web` when the platform exposes that, and whose port
+  accepts a connection — independent facts, because a pid is recycled and a port can
+  belong to something else. An **unreadable** command line (a host started in another
+  logon session) is unknown rather than a denial; see the section below;
 - adoption prints the URL from the record, so a reconnect needs no log, no new
   token and no process;
 - one `ensure.lock` directory serialises probe-and-start, so two clients that both
@@ -929,6 +931,38 @@ the log. So nothing here steals a Session. Instead:
 
 The record holds a launch token, which trades for a browser cookie, so it is
 written `0600` on POSIX.
+
+### A host another session started, and the record that must not be deleted first
+
+**Measured 2026-12-03, on the machine this was built on, and it made the local tab
+unusable for hours.** A persistent host started over ssh runs in Windows **session
+0** under the account's elevated token. A non-elevated process in the interactive
+session gets the pid and the image name from `Win32_Process`, but **no
+`CommandLine`**. Adoption required the command line to contain ` web `, so the local
+tab decided the live host was not a Harness, deleted `host.json`, and then ran
+`Set-Content` on `host.log` — which the host still held open through the launcher's
+`>` redirect. The truncation threw a sharing violation, PowerShell serialised it as
+CLIXML, and the operator saw `FAILED: #< CLIXML`. Worse, the record was already
+gone, so the host could be neither adopted nor stopped by either client.
+
+Four rules came out of it:
+
+- **An unreadable command line is unknown, not a denial.** The pid must be alive,
+  the image must be `node.exe`, the recorded port must accept a connection, and the
+  record's token is what the client will present. On POSIX `ps` can read another
+  process's command line, so the old rule still holds there.
+- **The record is removed only after the log can be reset.** The reset is the proof
+  that no live host holds this home's log; doing it second is what orphaned the
+  host. A locked log is now reported as a `HOST error` sentence, not as CLIXML.
+- **A start that fails kills what it started.** A WMI-created host has no parent to
+  reap it, so a timeout or a readiness parse failure used to leave exactly the
+  record-less host the recovery below exists for.
+- **A lost record is rebuilt, not mourned.** The log's last readiness line names the
+  port and the token, the listening socket names the pid, and the token must still
+  answer on loopback before a fresh record is written. The connect prints
+  `HOST adopted` — the host existed before it. `stop` applies the same lenient
+  identity, and if the kill is refused it keeps the record and says so rather than
+  removing the only handle on a process that is still running.
 
 ### Starting it
 
@@ -974,9 +1008,11 @@ stop program: kill the recorded pid, remove the record.
   record, so it is invisible to this application. POSIX can name the lease holder
   from `/proc/<pid>/fd`; Windows cannot map a named kernel semaphore back to a pid,
   so there it can only be reported as occupied.
-- **No second host per home.** If a device and the local tab point at the same
-  machine and home, they will fight for the same leases; the local tab is started
-  by the application at boot and is not adoptable.
+- **No second host per home.** Two clients on the same machine and home share the
+  record on purpose: the local tab, a device tab and the Android client all adopt
+  one host, because two Harnesses over one home cannot share Session write leases.
+  What they must not do is start a second one while the first is alive, and the
+  record, the lock and the log-reset check are what prevent that.
 
 ## Terminals
 

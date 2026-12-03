@@ -334,6 +334,54 @@ await test('Windows: the launcher is a file, because the inline command line is 
 	assert.match(program, /cmd\.exe \/c "/u)
 })
 
+await test('Windows: a host in another session is adopted, because its command line is unknown rather than foreign', () => {
+	// Measured 2026-12-03: an ssh-started host runs in session 0 under the account's
+	// elevated token, so a non-elevated `Win32_Process` query returns no
+	// `CommandLine` for it. The old rule read that as "not a Harness", deleted the
+	// live record, and then failed to truncate the log the host held open — the
+	// connect died with CLIXML. The two facts a pid cannot fake are still required.
+	const program = remote.persistentEnsureProgram(device, 'windows')
+	assert.match(program, /\$named = -not \[string\]::IsNullOrEmpty\(\$live\.CommandLine\)/u)
+	assert.match(program, /\(-not \$named -or \$live\.CommandLine\.Contains\(' web '\)\)/u)
+	assert.match(program, /\$live\.Name -eq 'node\.exe'/u)
+	assert.match(program, /\$listening/u)
+})
+
+await test('Windows: the record survives until the log can be reset', () => {
+	// The record is the only handle on a host, so removing it before a start is
+	// proven possible is how a live host became unreachable in the first place.
+	const program = remote.persistentEnsureProgram(device, 'windows')
+	const reset = program.indexOf("Set-Content -LiteralPath $log -Value '' -Encoding ASCII -ErrorAction Stop")
+	const removed = program.indexOf('Remove-Item -LiteralPath $rec -Force -ErrorAction SilentlyContinue')
+	assert.ok(reset > 0, 'the log is never reset before a start')
+	assert.ok(removed > reset, 'the record is still removed before the log is known to be free')
+	assert.match(program, /host\.log is held open/u, 'a locked log is not reported as a sentence')
+})
+
+await test('Windows: a lost record is rebuilt from the log, the listening process and the token', () => {
+	// The state 2026-12-03 left behind: record gone, host alive, log held open. The
+	// readiness line names the port and token, the socket names the pid, and the
+	// token has to answer before the record is written back.
+	const program = remote.persistentEnsureProgram(device, 'windows')
+	assert.match(program, /Get-NetTCPConnection -State Listen -LocalPort/u)
+	assert.match(program, /\[Net\.HttpWebRequest\]::Create/u)
+	// The probe must not follow the token's redirect: `HttpWebRequest` keeps no
+	// cookie jar by default, so the followed request would be the 401 this check is
+	// looking for and every recovery would fail (measured on a live host).
+	assert.match(program, /\$probe\.AllowAutoRedirect = \$false/u)
+	assert.match(program, /\$answered = \[int\]\$answer\.StatusCode -lt 400/u)
+	assert.match(program, /HOST adopted pid=/u)
+})
+
+await test('Windows: a failed start reaps the host it created', () => {
+	// A host created by WMI has no parent to reap it. An ensure that times out or
+	// fails after the create must not leave an unrecorded host behind: that is the
+	// exact state the recovery above has to repair.
+	const program = remote.persistentEnsureProgram(device, 'windows')
+	assert.match(program, /taskkill \/PID \(\[int\]\$created\.ProcessId\) \/T \/F/u)
+	assert.match(program, /throw 'the Harness did not announce a URL within 60s'/u)
+})
+
 await test('both platforms print the readiness line last, in the line an existing reader parses', () => {
 	for (const platform of ['posix', 'windows']) {
 		const program = remote.persistentEnsureProgram(device, platform)
@@ -345,6 +393,27 @@ await test('both platforms print the readiness line last, in the line an existin
 	// And that printed line is the one the client already parses.
 	const printed = 'dsh web: http://127.0.0.1:1/?token=t'
 	assert.equal(remote.readyUrl(`${printed}\n`), 'http://127.0.0.1:1/?token=t')
+	// **The lock has to be released before the line the client waits for.** The
+	// client stops the ensure as soon as the URL is in hand, so a release that only
+	// ran in `finally`/`trap` was skipped on every success and the next connect saw a
+	// fresh lock and failed (measured 2026-12-03).
+	for (const platform of ['posix', 'windows']) {
+		const program = remote.persistentEnsureProgram(device, platform)
+		const urls = platform === 'posix'
+			? [...program.matchAll(/echo "dsh web: /gu)].map((match) => match.index)
+			: [...program.matchAll(/Write-Output \('dsh web: /gu)].map((match) => match.index)
+		const locks = platform === 'posix'
+			? [...program.matchAll(/rmdir "\$lock" 2>\/dev\/null/gu)].map((match) => match.index)
+			: [...program.matchAll(/Remove-Item -LiteralPath \$lock /gu)].map((match) => match.index)
+		const hosts = [...program.matchAll(/HOST (?:adopted|started) /gu)].map((match) => match.index)
+		assert.ok(urls.length > 0, `${platform} prints no readiness line`)
+		for (const url of urls) {
+			const host = hosts.filter((index) => index < url).pop()
+			const lock = locks.filter((index) => index < url).pop()
+			assert.ok(host !== undefined, `${platform} prints readiness without a HOST line`)
+			assert.ok(lock !== undefined && lock > host, `${platform} prints readiness before releasing the lock`)
+		}
+	}
 })
 
 await test('stopping checks identity, so a recycled pid is not killed', () => {
@@ -356,6 +425,13 @@ await test('stopping checks identity, so a recycled pid is not killed', () => {
 	const windows = remote.persistentStopProgram({}, 'windows')
 	assert.match(windows, /\$live\.CommandLine\.Contains\(' web '\)/u)
 	assert.match(windows, /HOST none/u)
+	// And a kill that is refused keeps the record and says so, rather than removing
+	// the only handle on a process that is still running (2026-12-03).
+	assert.match(windows, /HOST error could not stop pid=/u)
+	const killed = windows.indexOf('& taskkill /PID')
+	const removed = windows.lastIndexOf('Remove-Item -LiteralPath $rec')
+	assert.ok(killed > 0, 'the stop program never kills anything')
+	assert.ok(removed > killed, 'the record is removed before the kill is known to have worked')
 })
 
 console.log('platform classification')
