@@ -177,6 +177,7 @@ each section is a decision that cost something to learn.
 | [Test](#test) | The five offline suites, the live one, and the variables they read |
 | [Android: a sibling client](#android-a-sibling-client-not-a-port-of-this-one) | The second client, the protocol both implement, and the artefacts it ports from |
 | [The studies](docs/android-ssh-feasibility.md) | Why there is no embedded Node on Android — and [what a WebView does with the tunnel](docs/android-webview-proxy-feasibility.md) |
+| [P2P transport](docs/p2p-transport-feasibility.md) | Whether the tunnel could be replaced by hole punching — and what closing Tailscale actually costs |
 | [contract.json](docs/contract.json) | The protocol stated in one place a non-JavaScript client can read |
 
 ---
