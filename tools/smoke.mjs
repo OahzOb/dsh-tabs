@@ -334,6 +334,26 @@ await test('Windows: the launcher is a file, because the inline command line is 
 	assert.match(program, /cmd\.exe \/c "/u)
 })
 
+await test('Windows: the launcher carries the ssh marker the WMI hop drops', () => {
+	// DSH reads `SSH_CONNECTION`/`SSH_TTY` from the environment it inherited to decide
+	// whether it may open a window of its own. A process created by
+	// `Win32_Process.Create` inherits the provider's environment, so without this the
+	// marker is gone, a Windows host mounts the *native* folder picker, and that
+	// dialog is created on session 0 where nobody can see it — `add workspace` then
+	// waits for ever (measured 2026-12-07 on a device reached over ssh).
+	const program = remote.persistentEnsureProgram(device, 'windows')
+	assert.match(program, /if \(\$env:SSH_CONNECTION\) \{ \$lines \+= \('set "SSH_CONNECTION='/u)
+	assert.match(program, /if \(\$env:SSH_TTY\) \{ \$lines \+= \('set "SSH_TTY='/u)
+	// It has to reach the `.cmd` before the line that starts the Harness: the child
+	// that reads it starts on the next line of the same file.
+	const marker = program.indexOf('set "SSH_CONNECTION=')
+	const launch = program.indexOf('web --no-open --port 0 > "')
+	assert.ok(marker > 0 && launch > marker, 'the ssh marker is not written before the launch')
+	// A POSIX host keeps this environment through `nohup`, so it needs nothing; a
+	// marker added there would be a claim the platform does not make.
+	assert.doesNotMatch(remote.persistentEnsureProgram(device, 'posix'), /SSH_CONNECTION|SSH_TTY/u)
+})
+
 await test('Windows: a host in another session is adopted, because its command line is unknown rather than foreign', () => {
 	// Measured 2026-12-03: an ssh-started host runs in session 0 under the account's
 	// elevated token, so a non-elevated `Win32_Process` query returns no

@@ -870,6 +870,17 @@ if ($null -eq $node) { Write-Output 'HOST error no node.exe on this Windows host
  *   times out or fails to parse readiness would otherwise leave exactly the
  *   record-less host the recovery above exists for.
  *
+ * **The launcher also carries the ssh marker the WMI hop would drop**, which is
+ * what keeps a far-side Harness's own dialogs out of the picture. DSH decides
+ * whether it may show a window of its own from `SSH_CONNECTION`/`SSH_TTY` in the
+ * environment it inherited; a process created by `Win32_Process.Create` inherits
+ * the provider's environment instead, so the marker vanished and a Windows host
+ * resolved the *native* folder picker. That host runs in session 0 — where the
+ * dialog is created, is enabled, and is never seen — so `add workspace` waited for
+ * ever (measured 2026-12-07 on a device reached over ssh). Writing the marker into
+ * the generated `.cmd` restores the fact; a POSIX persistent host keeps its
+ * environment through `nohup` and needs none of this.
+ *
  * @param device - the device whose home is being served.
  * @returns one PowerShell program.
  */
@@ -954,7 +965,15 @@ try {
   $created = $null
   try {
     $launcher = Join-Path $hd '${HOST_LAUNCHER_FILE}'
-    $lines = @('@echo off', ('set "DSH_HOME=' + $dshHome + '"'), ('"' + $node + '" "' + $binJs + '" web --no-open --port 0 > "' + $log + '" 2>&1'))
+    $lines = @('@echo off', ('set "DSH_HOME=' + $dshHome + '"'))
+    # **The WMI hop drops the environment this session was given, and DSH decides
+    # from that environment whether it may open a window of its own.** Without the
+    # marker a Windows host resolves the native folder picker, and a host this
+    # program starts runs in session 0 where that dialog is created and never
+    # appears. Carrying the marker across the hop is the same move as DSH_HOME above.
+    if ($env:SSH_CONNECTION) { $lines += ('set "SSH_CONNECTION=' + ($env:SSH_CONNECTION -replace '"', '') + '"') }
+    if ($env:SSH_TTY) { $lines += ('set "SSH_TTY=' + ($env:SSH_TTY -replace '"', '') + '"') }
+    $lines += ('"' + $node + '" "' + $binJs + '" web --no-open --port 0 > "' + $log + '" 2>&1')
     Set-Content -LiteralPath $launcher -Value $lines -Encoding ASCII
     $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = ('cmd.exe /c "' + $launcher + '"'); CurrentDirectory = (Get-Location).Path }
     if ($created.ReturnValue -ne 0) { throw ('WMI create failed rc=' + $created.ReturnValue) }
