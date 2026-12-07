@@ -322,7 +322,7 @@ function threeTabs() {
 	return {
 		activeId: 'local',
 		tabs: [
-			{ id: 'local', kind: 'local', label: 'Local', state: 'running', url: 'http://127.0.0.1:1000/', partition: 'dsh-tabs-guest-local', persistent: true },
+			{ id: 'local', kind: 'local', label: 'Local', state: 'running', url: 'http://127.0.0.1:1000/', partition: 'dsh-tabs-guest-local', pickerPreload: 'file:///opt/dsh-tabs/guest-preload.js', persistent: true },
 			{ id: 'dev-a', kind: 'remote', label: 'box-a', state: 'running', url: 'http://127.0.0.1:1001/?token=a', partition: 'dsh-tabs-guest-dev-a' },
 			{ id: 'dev-b', kind: 'remote', label: 'box-b', state: 'idle' }
 		]
@@ -378,6 +378,21 @@ await test('a guest runs in its tab\u2019s own session', async () => {
 	for (const guest of h.guests()) {
 		assert.equal(String(guest.getAttribute('partition')).startsWith('persist:'), false, 'a guest session would persist')
 	}
+})
+
+await test('only the local tab\u2019s guest is given this desktop\u2019s folder chooser', async () => {
+	// **The local page needs one because its Host may be unable to show a dialog at
+	// all.** A persistent Host started from another logon session runs in Windows
+	// session 0, where the chooser it opens is on a desktop nobody can see, and the
+	// `+` for a workspace then waits for ever. The page prefers a chooser a desktop
+	// hands it, so the local guest carries the preload that provides one; a remote
+	// host must not, because the path would name nothing on that machine.
+	const h = harness({ state: threeTabs(), devices: [] })
+	await h.flush()
+	assert.deepEqual(
+		h.guests().map((guest) => guest.getAttribute('preload')),
+		['file:///opt/dsh-tabs/guest-preload.js', null]
+	)
 })
 
 await test('a repeated state push reuses the same guest element', async () => {

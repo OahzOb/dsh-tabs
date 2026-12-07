@@ -964,6 +964,46 @@ Four rules came out of it:
   identity, and if the kill is refused it keeps the record and says so rather than
   removing the only handle on a process that is still running.
 
+### A host that cannot show a dialog, and the chooser this window lends it
+
+**A host in another logon session can serve Sessions perfectly and still be unable
+to draw anything.** On Windows a process created *from* an interactive session
+inherits that session — measured 2026-12-07: a scheduled task in session 1 asking
+`Win32_Process.Create` for a child got a child in session **1** — so the host this
+application starts for its own local tab is on the operator's desktop and its folder
+dialogs appear. Adoption ignores logon sessions on purpose (the section above), and
+that means the local tab can equally well be pointed at a host started **over ssh**,
+which lives in session 0 where there is no desktop to draw on.
+
+Measured on 2026-12-07 against exactly such a host: `add workspace` spawned the
+picker worker (a child of the Host), the worker created `#32770 "Select Workspace
+Directory"` with `WS_VISIBLE` set, and `IsWindowVisible` still answered **false** —
+the session had no foreground window at all (`GetForegroundWindow()` returned 0) —
+so the page's request never settled. The `+` was not broken; it was waiting for an
+answer that could not be given, and nothing was logged on either side.
+
+**The page is therefore given a chooser by the window that displays it.** DSH's
+native picker prefers a desktop-provided chooser over the Host's own dialog when it
+finds `__DSH_DIRECTORY_PICKER__` on the page's `globalThis`, and that is the seam
+used here: `src/guest-preload.js` exposes one call (`pick() → path | null`) over one
+channel, the main process answers it with the same `dialog.showOpenDialog` the
+terminals use, and only the **local** tab is given the preload — a remote Host's
+directory space is not this machine's, so a path chosen here would name nothing
+there. The state push carries the preload's URL per tab (`pickerPreload`), so the
+renderer applies a decision the main process made; it never invents one.
+
+Two consequences worth knowing:
+
+- **A guest now runs with one preload, where before it ran with none.** The rule
+  that survives is narrower and is pinned in `tools/smoke.mjs`: the *privileged*
+  bridge (`window.dshTabs`, which can write the device book) still reaches exactly
+  one web contents, and the guest preload can name only the channel that opens a
+  folder chooser.
+- **A browser showing that same Host gets no such help.** The page is not this
+  application's, so the invisible dialog stays invisible; the durable fix belongs in
+  the Host, whose interaction chooser should resolve `browse` when it has no display
+  to draw on. A client cannot repair that.
+
 ### Starting it
 
 - **POSIX**: `nohup dsh web --no-open --port 0 </dev/null >>log 2>&1 &`. `nohup`

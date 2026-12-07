@@ -28,6 +28,7 @@ const { randomUUID } = require('node:crypto')
 const { existsSync } = require('node:fs')
 const { homedir } = require('node:os')
 const { basename, join } = require('node:path')
+const { pathToFileURL } = require('node:url')
 
 const devices = require('./devices.js')
 const connect = require('./connect.js')
@@ -176,6 +177,27 @@ const { RESERVED_IDS } = devices
  * session without signing any other tab out.
  */
 const GUEST_PARTITION_PREFIX = 'dsh-tabs-guest-'
+
+/**
+ * The preload that lets the local tab's page ask *this window* for a folder.
+ *
+ * **The Host cannot always show a chooser, and one of the ways it cannot is the
+ * application's own doing.** `add workspace` normally asks the Harness to open a
+ * directory dialog on its display. A persistent host started from another logon
+ * session — over ssh, or by any client that is not at the screen — runs in Windows
+ * session 0, where a window it opens belongs to a desktop nobody can see: measured
+ * 2026-12-07, the dialog existed with `WS_VISIBLE` set, was enabled, and waited for
+ * ever, so the page's request never settled and `+` read as a dead button. Adoption
+ * across logon sessions is intended (the README's cross-session rules), so the only
+ * stable answer is a chooser that does not depend on the host's session.
+ *
+ * DSH's native picker prefers one a desktop shell provides on the page's
+ * `globalThis` (`__DSH_DIRECTORY_PICKER__`); `guest-preload.js` is that half, and
+ * the handler in `installIpc` is this half. Only the **local** tab is given it: a
+ * remote host's directory space is not this machine's, so a path chosen here would
+ * name nothing there.
+ */
+const GUEST_PICKER_PRELOAD = pathToFileURL(join(__dirname, 'guest-preload.js')).href
 
 /**
  * The session partition name for one tab.
@@ -452,6 +474,11 @@ function snapshot() {
 					}
 				: {
 						partition: guestPartition(tab.id),
+						// **Only the local tab can be given this.** The page would use the
+						// chooser for any path it receives, and a remote host cannot open a
+						// directory that exists on this machine. `GUEST_PICKER_PRELOAD` records
+						// why the local tab needs one at all.
+						...(tab.kind === 'local' ? { pickerPreload: GUEST_PICKER_PRELOAD } : {}),
 						// A persistent tab's renderer is told what the tab is, not asked to
 						// infer it from a state name: it decides whether the guest may be
 						// destroyed (it may not, while the host is still there) and what the
@@ -2184,6 +2211,22 @@ function installIpc() {
 		const tab = tabs.get(String(id))
 		if (tab === undefined || tab.kind !== 'terminal') return
 		tab.terminal?.resize(Number(cols), Number(rows))
+	})
+	// The folder chooser the local tab's page borrows, for `add workspace`.
+	//
+	// **The dialog is this window's, not the Harness's.** That is the whole point:
+	// a host in another logon session can only open a window on a desktop nobody is
+	// looking at, so the page asks the desktop it is being displayed in and sends
+	// the answer to the Host as an ordinary path. `GUEST_PICKER_PRELOAD` records the
+	// measurement; `chooseDirectory` is the same chooser the terminals use, so the
+	// remembered default directory is shared with them.
+	//
+	// `null` rather than `undefined` for a cancelled dialog: DSH reads `null` as "the
+	// operator changed their mind" and would treat a bare undefined value as an
+	// answer it did not expect.
+	ipcMain.handle('picker:chooseDirectory', async () => {
+		const chosen = await chooseDirectory('Select Workspace Directory')
+		return chosen ?? null
 	})
 	// The clipboard belongs to the main process. `clipboard` is not among the
 	// modules a preload gets from `require('electron')`, so exposing it from there

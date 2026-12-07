@@ -958,24 +958,45 @@ await test('no guest can reach the privileged bridge', () => {
 	// and must never be true of a guest, because a guest renders a remote Harness's
 	// own web UI, which is the least trusted content in the process tree.
 	//
-	// The isolation rests on the preload being given to exactly one web contents:
-	// the embedding window. Guests get Electron's defaults — no preload, no
-	// `nodeIntegration`, `contextIsolation` on — and the `webpreferences` attribute
-	// on a `<webview>` tag cannot take that away, because it is ignored unless the
-	// embedder explicitly enables it with `allowpopups`. Both halves are pinned
-	// here, because either one changing alone silently opens the bridge.
+	// **There is exactly one guest preload, and it is not that one.** A local
+	// Harness's page is given `src/guest-preload.js` so `add workspace` has a folder
+	// chooser that does not depend on the Host being able to show a window (see the
+	// README's "A host that cannot show a dialog"). What it exposes is one call with
+	// no arguments that answers a path, and it cannot name a channel of its own.
+	// These assertions hold that line in both directions: the privileged preload
+	// reaches one contents, the guest preload reaches one tab, and neither can grow
+	// into the other by accident.
 	const main = readFileSync(join(ROOT, 'src', 'main.js'), 'utf8')
-	assert.equal(main.split('preload:').length - 1, 1, 'a preload is attached in more than one place')
-	assert.match(main, /preload: join\(__dirname, 'preload\.js'\)/u)
+	const windowPreload = main.match(/preload:\s*join\(__dirname,\s*'preload\.js'\)/gu) ?? []
+	assert.equal(windowPreload.length, 1, 'the privileged preload is attached somewhere other than the window')
+
+	const guestPreload = readFileSync(join(ROOT, 'src', 'guest-preload.js'), 'utf8')
+	assert.equal(guestPreload.split('exposeInMainWorld').length - 1, 1, 'the guest preload exposes more than one global')
+	assert.match(guestPreload, /exposeInMainWorld\(\s*'__DSH_DIRECTORY_PICKER__'/u)
+	assert.equal(guestPreload.includes('dshTabs'), false, 'the guest preload named the privileged bridge')
+	// One channel, one call: a generic `invoke` would hand the page every handler
+	// the window has, which is the whole reason `preload.js` is an explicit list.
+	assert.equal(guestPreload.split('ipcRenderer.invoke(').length - 1, 1, 'the guest preload can reach more than one channel')
+	assert.match(guestPreload, /ipcRenderer\.invoke\('picker:chooseDirectory'\)/u)
+	assert.equal(/ipcRenderer\.(?:send|sendSync|on)\(/u.test(guestPreload), false, 'the guest preload has a second, unpinned channel')
+
+	// The attachment is decided where the rest of the guest policy lives — in the
+	// main process, per tab — and the renderer only applies what the state carries.
+	assert.match(main, /pathToFileURL\(join\(__dirname, 'guest-preload\.js'\)\)/u, 'the guest preload is not resolved from the app directory')
+	assert.match(main, /tab\.kind === 'local' \? \{ pickerPreload: GUEST_PICKER_PRELOAD \}/u, 'the state no longer scopes the guest preload to the local tab')
 
 	const html = readFileSync(join(ROOT, 'src', 'renderer', 'index.html'), 'utf8')
 	assert.ok(!/<webview[^>]*\bpreload\b/iu.test(html), 'a webview declares its own preload')
 	assert.ok(!/allowpopups/u.test(html), 'a webview was given allowpopups, which unblocks webpreferences')
 
-	// And nothing in the guest path re-attaches one behind the renderer's back.
 	const renderer = readFileSync(join(ROOT, 'src', 'renderer', 'app.js'), 'utf8')
-	assert.ok(!/createElement\('webview'\)[\s\S]{0,400}?preload/iu.test(renderer), 'the renderer sets a guest preload')
-	assert.ok(!/setAttribute\(\s*'preload'/u.test(renderer), 'the renderer sets a guest preload attribute')
+	const applied = renderer.match(/setAttribute\(\s*'preload'\s*,\s*([^)]*)\)/u)
+	assert.ok(applied !== null, 'the renderer stopped applying the guest preload the state carries')
+	assert.match(applied[1], /^\s*tab\.pickerPreload\s*$/u, 'the renderer applies a preload of its own instead of the state\'s')
+	// A session-wide preload would reach every tab in that session, including a
+	// remote one, which is exactly the boundary the per-tab decision draws.
+	assert.equal(/setPreloads/u.test(main + renderer), false, 'a session-wide preload would reach every guest in it')
+
 	// `will-attach-webview` is declared by Electron and unused here; that is the
 	// decision, so record it rather than leaving it to be inferred.
 	assert.equal(main.includes('will-attach-webview'), false, 'main.js now handles will-attach-webview; the guest policy needs reviewing')

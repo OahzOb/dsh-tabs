@@ -919,6 +919,49 @@ await test('a cookie store that cannot be read does not stop the local tab', asy
 	assert.equal((await h.state()).tabs[0].state, 'running')
 })
 
+console.log('the folder chooser the local tab borrows')
+
+await test('only the local Harness tab is given this desktop\u2019s folder chooser', async () => {
+	// **The Host can legitimately be unable to show a dialog, and one way is this
+	// application's own doing.** A persistent host started from another logon session
+	// runs in Windows session 0, where a window it opens belongs to a desktop nobody
+	// can see; the `+` for a workspace then waits for ever. DSH's native picker
+	// prefers a chooser a desktop hands the page, so the local tab carries the
+	// preload that provides one — and a remote tab must not, because a path chosen
+	// here would name nothing on that machine.
+	const h = harness({ devices: book })
+	await h.boot()
+	await h.call('devices:list')
+	const state = await h.state()
+	const local = state.tabs.find((tab) => tab.id === 'local')
+	assert.match(String(local.pickerPreload), /\/guest-preload\.js$/u)
+	assert.equal(String(local.pickerPreload).startsWith('file://'), true, 'a guest preload must be a file URL')
+	for (const tab of state.tabs.filter((entry) => entry.id !== 'local')) {
+		assert.equal(tab.pickerPreload, undefined, `a remote tab was handed this machine's chooser: ${tab.id}`)
+	}
+})
+
+await test('that chooser answers a chosen directory, and null when it is cancelled', async () => {
+	const picked = join(HOME, 'picked-workspace')
+	mkdirSync(picked, { recursive: true })
+	const h = harness({ devices: [], dialog: { canceled: false, filePaths: [picked] } })
+	await h.boot()
+	assert.equal(await h.call('picker:chooseDirectory'), picked)
+	const options = h.dialogCalls.at(-1).at(-1)
+	assert.deepEqual(options.properties, ['openDirectory'])
+	// The same remembered directory the terminal chooser uses: one operator, one place
+	// they were last working.
+	assert.equal(options.defaultPath, homedir())
+})
+
+await test('a cancelled folder chooser answers null, not undefined', async () => {
+	// DSH reads `null` as "the operator changed their mind"; an `undefined` answer is
+	// a value it did not expect to get back from a chooser.
+	const h = harness({ devices: [], dialog: { canceled: true, filePaths: [] } })
+	await h.boot()
+	assert.equal(await h.call('picker:chooseDirectory'), null)
+})
+
 console.log('alt+digit')
 
 await test('alt+digit selects a tab without starting it', async () => {

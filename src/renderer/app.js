@@ -550,6 +550,12 @@ function renderContent() {
 		// process empties it before each connect. See `GUEST_PARTITION_PREFIX` in
 		// `src/main.js`.
 		if (tab.partition !== undefined) view.setAttribute('partition', tab.partition)
+		// **A local tab's page is handed this window's folder chooser**, because the
+		// Host behind it may be running in a logon session where no window can
+		// appear — see `GUEST_PICKER_PRELOAD` in `src/main.js`. The attribute has to
+		// be set before `src`: a guest starts navigating as soon as it has a source,
+		// and a preload attached after that never runs.
+		if (tab.pickerPreload !== undefined) view.setAttribute('preload', tab.pickerPreload)
 		view.setAttribute('src', tab.url)
 		wireGuest(view, tab.id)
 		contentEl.appendChild(view)
