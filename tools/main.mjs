@@ -508,6 +508,34 @@ function harness(options = {}) {
 		]
 	}
 
+	/** The options every window was asked for, so the first paint can be checked. */
+	const windowOptions = []
+	/** Every repaint of the background behind the page. */
+	const windowBackgrounds = []
+	/** Every repaint of the caption strip. */
+	const windowOverlays = []
+	/** The listeners `main.js` registered on `nativeTheme`. */
+	const themeListeners = []
+	/**
+	 * The system theme.
+	 *
+	 * The window's two non-CSS surfaces are painted from it, so a test has to be
+	 * able to change it the way the operating system does: `set()` changes what
+	 * `shouldUseDarkColors` answers and then fires the event the module listens for.
+	 */
+	const theme = {
+		themeSource: 'system',
+		shouldUseDarkColors: options.dark !== false,
+		on(event, listener) {
+			if (event === 'updated') themeListeners.push(listener)
+		},
+		/** Test-only: switch the system's scheme and announce it. */
+		set(dark) {
+			this.shouldUseDarkColors = dark
+			for (const listener of themeListeners) listener()
+		}
+	}
+
 	const fakeWindow = {
 		webContents: {
 			send: (channel, payload) => {
@@ -521,7 +549,13 @@ function harness(options = {}) {
 		on: () => {},
 		show: () => {},
 		loadFile: () => {},
-		isDestroyed: () => false
+		isDestroyed: () => false,
+		setBackgroundColor: (color) => {
+			windowBackgrounds.push(color)
+		},
+		setTitleBarOverlay: (overlay) => {
+			windowOverlays.push(overlay)
+		}
 	}
 
 	const electronStub = {
@@ -551,14 +585,17 @@ function harness(options = {}) {
 		},
 		BrowserWindow: class {
 			// Returning an object from a constructor replaces `this`, which is how the
-			// real window handle is handed to the module under test.
-			constructor() {
+			// real window handle is handed to the module under test. The options are
+			// kept because the window's first paint is one of them.
+			constructor(options) {
+				windowOptions.push(options ?? {})
 				return fakeWindow
 			}
 			static getAllWindows() {
 				return [fakeWindow]
 			}
 		},
+		nativeTheme: theme,
 		ipcMain: {
 			handle(channel, listener) {
 				ipc.set(channel, listener)
@@ -684,6 +721,10 @@ function harness(options = {}) {
 		removedCookies,
 		connectCalls,
 		addressCalls,
+		windowOptions,
+		windowBackgrounds,
+		windowOverlays,
+		theme,
 		/**
 		 * Arm the next connect so it does not settle until the test says so.
 		 *
@@ -858,6 +899,43 @@ await test('connecting the local tab adopts or starts a host that outlives the a
 	assert.equal(result.tabs[0].state, 'running')
 	assert.equal(result.tabs[0].persistent, true, 'the local host is not marked persistent')
 	assert.equal(h.stops.length, 0)
+})
+
+console.log('appearance')
+
+await test('the window is built in the scheme the system is in', async () => {
+	// The two surfaces the stylesheet cannot reach: the background behind the page,
+	// and the band Windows paints the caption buttons on. Both used to be constants,
+	// so a light system got a dark strip in the corner of an otherwise light window
+	// — the one part of the chrome CSS could not answer for.
+	const h = harness({ devices: book, dark: false })
+	await h.coldBoot()
+	const options = h.windowOptions.at(-1)
+	assert.equal(options.backgroundColor, '#fbfbfd', 'a light system was given the dark background')
+	if (process.platform !== 'darwin') {
+		assert.deepEqual(options.titleBarOverlay, { height: 40, color: '#eceef4', symbolColor: '#1a1c23' }, 'the caption strip is not the light bar')
+	}
+	// And the dark scheme keeps the palette it always had, rather than these values
+	// being reached by luck on one machine.
+	const dark = harness({ devices: book, dark: true })
+	await dark.coldBoot()
+	assert.equal(dark.windowOptions.at(-1).backgroundColor, '#15161b')
+})
+
+await test('a theme change while the window is open repaints it without a reload', async () => {
+	const h = harness({ devices: book, dark: true })
+	// An update arriving before the window exists is the boot case: there is nothing
+	// to paint, and an exception inside the listener would end the application.
+	h.theme.set(false)
+	await h.coldBoot()
+	assert.equal(h.windowOptions.at(-1).backgroundColor, '#fbfbfd', 'the window was built from a stale scheme')
+	assert.deepEqual(h.windowBackgrounds, [], 'a repaint was recorded before there was a window')
+	// The system goes back to dark, as it does at sunset.
+	h.theme.set(true)
+	assert.equal(h.windowBackgrounds.at(-1), '#15161b', 'the background stayed light')
+	if (process.platform !== 'darwin') {
+		assert.deepEqual(h.windowOverlays.at(-1), { height: 40, color: '#1e2028', symbolColor: '#ececf2' }, 'the caption strip stayed light')
+	}
 })
 
 console.log('guest sessions')

@@ -23,6 +23,75 @@ const views = new Map()
 /** Live terminal emulators keyed by terminal tab id. */
 const terminalViews = new Map()
 
+/**
+ * xterm's palette, once per colour scheme.
+ *
+ * xterm paints on a canvas and cannot read the CSS custom properties the rest of
+ * the window is styled from, so its colours are restated here. The dark set is
+ * `style.css`'s, which is the Android client's; the light one keeps the same
+ * hues rather than inverting them — a terminal's colours are semantic, and red
+ * is still a failure. What does invert is brightness: on light paper the
+ * "bright" half of the sixteen has to stay lighter than the "normal" half, so
+ * `brightWhite` is a light grey, the one colour in the set that cannot clear
+ * 4.5:1 on its own background.
+ */
+const TERMINAL_THEMES = {
+	dark: {
+		background: '#15161b',
+		foreground: '#ececf2',
+		cursor: '#6aa5ff',
+		cursorAccent: '#15161b',
+		selectionBackground: '#33415c',
+		black: '#15161b',
+		red: '#e2605e',
+		green: '#4ec97a',
+		yellow: '#e0a33e',
+		blue: '#6aa5ff',
+		magenta: '#b48ce6',
+		cyan: '#4ec9c9',
+		white: '#ececf2',
+		brightBlack: '#71768a',
+		brightRed: '#ff7b78',
+		brightGreen: '#6fe39a',
+		brightYellow: '#f2bb5c',
+		brightBlue: '#8bb8ff',
+		brightMagenta: '#cda6ff',
+		brightCyan: '#6fe3e3',
+		brightWhite: '#ffffff'
+	},
+	light: {
+		background: '#fbfbfd',
+		foreground: '#1a1c23',
+		cursor: '#1656c2',
+		cursorAccent: '#fbfbfd',
+		selectionBackground: '#c9dcff',
+		black: '#1a1c23',
+		red: '#b3262b',
+		green: '#146b3d',
+		yellow: '#7a5500',
+		blue: '#1656c2',
+		magenta: '#6f35b5',
+		cyan: '#0b6472',
+		white: '#555b6a',
+		brightBlack: '#6f7484',
+		brightRed: '#cf3a3f',
+		brightGreen: '#1c854e',
+		brightYellow: '#8f6600',
+		brightBlue: '#2a6fd6',
+		brightMagenta: '#8a4fd0',
+		brightCyan: '#0d7a8c',
+		brightWhite: '#7d8290'
+	}
+}
+
+/**
+ * The colour scheme the window is in, as the last `setScheme` read it.
+ *
+ * Seeded dark because that is the palette this application shipped with, and
+ * `watchScheme` corrects it before anything is drawn from it.
+ */
+let scheme = 'dark'
+
 /** The terminal that already has focus, so a state push does not take it again. */
 let focusedTerminalId
 
@@ -59,6 +128,54 @@ let presets = []
  */
 function markPlatform() {
 	document.documentElement.dataset.platform = String(api.platform ?? '')
+}
+
+/**
+ * The colour scheme the system is asking for.
+ *
+ * `matchMedia` is the renderer's own view of the same value the main process
+ * reads as `nativeTheme.shouldUseDarkColors`, so following the system needs no
+ * channel between them: the stylesheet has its own `prefers-color-scheme`
+ * block, and this is the half a canvas cannot get from CSS. Measured on Electron
+ * 44.0.0: the `change` event arrives without a reload, so a window that is already
+ * open repaints when the operating system switches.
+ *
+ * jsdom has no `matchMedia`; there the palette this application shipped with
+ * stands in, and the suite fakes the query when it wants to watch the switch.
+ *
+ * @returns 'dark' or 'light'.
+ */
+function preferredScheme() {
+	if (typeof globalThis.matchMedia !== 'function') return 'dark'
+	return globalThis.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
+}
+
+/**
+ * Adopt one colour scheme.
+ *
+ * The window's own chrome follows the stylesheet; a terminal cannot, because it
+ * paints on a canvas. A live terminal is **recoloured, never rebuilt**: it holds
+ * scrollback the operator may be reading and a pty on the far side.
+ *
+ * @param next - 'dark' or 'light'.
+ */
+function setScheme(next) {
+	if (next === scheme) return
+	scheme = next
+	for (const view of terminalViews.values()) {
+		if (view.term === undefined) continue
+		view.term.options.theme = TERMINAL_THEMES[next]
+	}
+}
+
+/** Follow the system's colour scheme, now and every time it changes. */
+function watchScheme() {
+	setScheme(preferredScheme())
+	if (typeof globalThis.matchMedia !== 'function') return
+	const query = globalThis.matchMedia('(prefers-color-scheme: light)')
+	query.addEventListener('change', () => {
+		setScheme(query.matches ? 'light' : 'dark')
+	})
 }
 
 /** Rebuild the tab bar. */
@@ -400,31 +517,7 @@ function ensureTerminalView(tab) {
 		fontSize: 13,
 		lineHeight: 1.15,
 		scrollback: 5000,
-		// The application's own palette, restated because xterm paints on a canvas
-		// and cannot read the CSS variables the rest of the window uses.
-		theme: {
-			background: '#15161b',
-			foreground: '#ececf2',
-			cursor: '#6aa5ff',
-			cursorAccent: '#15161b',
-			selectionBackground: '#33415c',
-			black: '#15161b',
-			red: '#e2605e',
-			green: '#4ec97a',
-			yellow: '#e0a33e',
-			blue: '#6aa5ff',
-			magenta: '#b48ce6',
-			cyan: '#4ec9c9',
-			white: '#ececf2',
-			brightBlack: '#71768a',
-			brightRed: '#ff7b78',
-			brightGreen: '#6fe39a',
-			brightYellow: '#f2bb5c',
-			brightBlue: '#8bb8ff',
-			brightMagenta: '#cda6ff',
-			brightCyan: '#6fe3e3',
-			brightWhite: '#ffffff'
-		}
+		theme: TERMINAL_THEMES[scheme]
 	})
 	const fit = new support.FitAddon()
 	term.loadAddon(fit)
@@ -1242,6 +1335,7 @@ api.onTerminalData((payload) => {
 })
 
 markPlatform()
+watchScheme()
 
 
 void refreshDevices()

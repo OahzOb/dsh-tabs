@@ -1739,6 +1739,10 @@ await test('every event and method the main process depends on exists', () => {
 		['titleBarOverlay?', 'BrowserWindow titleBarOverlay'],
 		['titleBarStyle?', 'BrowserWindow titleBarStyle'],
 		['trafficLightPosition?', 'BrowserWindow trafficLightPosition'],
+		['setTitleBarOverlay(', 'BrowserWindow.setTitleBarOverlay'],
+		['setBackgroundColor(', 'BrowserWindow.setBackgroundColor'],
+		['shouldUseDarkColors', 'NativeTheme.shouldUseDarkColors'],
+		["on(event: 'updated'", 'NativeTheme.on(updated)'],
 		['webviewTag?', 'WebPreferences webviewTag'],
 		['sandbox?: boolean', 'WebPreferences sandbox']
 	]
@@ -1811,6 +1815,9 @@ await test('a second launch during startup does not crash the first one', () => 
 		},
 		BrowserWindow: class {},
 		ipcMain: { handle: () => {}, on: () => {} },
+		// `main.js` subscribes to the native theme while it is being evaluated, so the
+		// stub has to answer. Its values are never read in this check: no window exists.
+		nativeTheme: { shouldUseDarkColors: true, on: () => {} },
 		shell: { openExternal: () => {} }
 	}
 	const Module = require('node:module')
@@ -1980,6 +1987,125 @@ await test('the device book is never read-modify-written unserialized', async ()
 	// cannot match across two unrelated handlers.
 	const main = readFileSync(join(ROOT, 'src', 'main.js'), 'utf8')
 	assert.doesNotMatch(main, /await devices\.load\(\)[\s\S]{0,400}?await devices\.save\(/u, 'a handler reads and writes the book without serialization')
+})
+
+/**
+ * The block of declarations that starts at `start`.
+ *
+ * A brace counter rather than a regular expression: the light palette is a
+ * `:root` *inside* a media query, so the text between two matches of `:root`
+ * contains the outer braces as well.
+ *
+ * @param text - the stylesheet.
+ * @param start - where to look for the opening brace.
+ * @returns the block's contents, or an empty string.
+ */
+function blockAt(text, start) {
+	if (start < 0) return ''
+	const open = text.indexOf('{', start)
+	if (open === -1) return ''
+	let depth = 0
+	for (let at = open; at < text.length; at += 1) {
+		if (text[at] === '{') depth += 1
+		if (text[at] === '}') {
+			depth -= 1
+			if (depth === 0) return text.slice(open + 1, at)
+		}
+	}
+	return ''
+}
+
+/**
+ * Every custom property a block declares, by name.
+ *
+ * @param block - the inside of a declaration block.
+ * @returns the name-to-value map.
+ */
+function declaredVariables(block) {
+	const values = new Map()
+	for (const match of block.matchAll(/(--[a-z-]+)\s*:\s*([^;]+);/gu)) values.set(match[1], match[2].trim())
+	return values
+}
+
+/**
+ * Whether a declaration holds a colour rather than a length.
+ *
+ * `--key: #636878` and `--shadow-popover: 0 18px 48px #0009` both count; the
+ * chrome height and the corner radius do not, because the light window wants the
+ * same geometry and redefining it would only be noise.
+ *
+ * @param value - a declaration's value.
+ * @returns true when it names a colour.
+ */
+function holdsColour(value) {
+	return /#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(/iu.test(value)
+}
+
+/**
+ * Colour declarations the light palette fails to define.
+ *
+ * Read out of the stylesheet rather than listed here, so the next colour added to
+ * the dark set cannot be forgotten in the light one: a surface that keeps the
+ * dark value in a light window is the bug the second palette exists to remove.
+ *
+ * @param css - a stylesheet.
+ * @returns the variable names that have no light value, and any the light block
+ *   invents.
+ */
+function missingLightValues(css) {
+	const darkAt = css.indexOf(':root')
+	const lightAt = css.indexOf('@media (prefers-color-scheme: light)')
+	if (darkAt === -1) return ['(no palette at all)']
+	if (lightAt === -1) return ['(no light palette)']
+	const dark = declaredVariables(blockAt(css, darkAt))
+	const lightBlock = blockAt(css, lightAt)
+	const light = declaredVariables(blockAt(lightBlock, lightBlock.indexOf(':root')))
+	const gaps = [...dark].filter(([name, value]) => holdsColour(value) && !light.has(name)).map(([name]) => name)
+	const invented = [...light.keys()].filter((name) => !dark.has(name))
+	return [...gaps, ...invented.map((name) => `${name} (light only)`)]
+}
+
+const STYLESHEET = readFileSync(join(ROOT, 'src', 'renderer', 'style.css'), 'utf8')
+
+await test('every colour in the dark palette has a light value', () => {
+	const gaps = missingLightValues(STYLESHEET)
+	assert.deepEqual(gaps, [], `these keep the dark value in a light window: ${gaps.join(', ')}`)
+	// `color-scheme` is what the browser draws its own controls from, so it has to be
+	// pinned per palette rather than left to the user agent to guess.
+	assert.match(blockAt(STYLESHEET, STYLESHEET.indexOf(':root')), /color-scheme:\s*dark/u)
+	assert.match(blockAt(STYLESHEET, STYLESHEET.indexOf('@media (prefers-color-scheme: light)')), /color-scheme:\s*light/u)
+})
+
+await test('the palette guard would actually fire', () => {
+	// A guard nobody has seen fail is a comment. `--chrome` is here because a length
+	// must not be reported as a missing colour, which would make the check noise.
+	const synthetic = ':root { --bg: #15161b; --fg: #ececf2; --chrome: 42px; }\n@media (prefers-color-scheme: light) { :root { --bg: #fbfbfd; } }'
+	const gaps = missingLightValues(synthetic)
+	assert.ok(gaps.includes('--fg'), `a colour with no light value was not reported: ${JSON.stringify(gaps)}`)
+	assert.ok(!gaps.includes('--chrome'), 'a length was treated as a colour')
+	assert.ok(missingLightValues(':root { --bg: #15161b; }').includes('(no light palette)'), 'a stylesheet with no light block passed')
+})
+
+await test('the native window colours are the stylesheet\'s own', () => {
+	// The background behind the page and the caption strip are painted by the main
+	// process, which cannot read a custom property. They are restated there, so this
+	// is the check that the restatement is still the palette: a title bar one shade
+	// off the tab bar is a seam that only appears on a machine whose theme is the
+	// other one, which is exactly how this change started.
+	const main = readFileSync(join(ROOT, 'src', 'main.js'), 'utf8')
+	const table = /const WINDOW_THEMES = \{([\s\S]*?\n\})/u.exec(main)
+	assert.ok(table !== null, 'WINDOW_THEMES is not declared as one table')
+	for (const scheme of ['dark', 'light']) {
+		const entry = new RegExp(`${scheme}: \\{([^}]*)\\}`, 'u').exec(table[1])
+		assert.ok(entry !== null, `WINDOW_THEMES has no ${scheme} entry`)
+		for (const field of ['background', 'bar', 'symbol']) {
+			assert.match(entry[1], new RegExp(`${field}: '#[0-9a-f]{6}'`, 'u'), `the ${scheme} entry has no ${field}`)
+		}
+	}
+	const colours = new Set([...table[1].matchAll(/#[0-9a-f]{6}/gu)].map((match) => match[0]))
+	for (const colour of colours) {
+		assert.ok(STYLESHEET.includes(colour), `${colour} is painted natively but is not a palette value`)
+	}
 })
 
 await test('the content policy covers the chrome this app draws', () => {

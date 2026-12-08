@@ -23,7 +23,7 @@
  *   drive it against a real device with no window anywhere.
  */
 
-const { app, BrowserWindow, ipcMain, shell, dialog, clipboard, session } = require('electron')
+const { app, BrowserWindow, ipcMain, nativeTheme, shell, dialog, clipboard, session } = require('electron')
 const { randomUUID } = require('node:crypto')
 const { existsSync } = require('node:fs')
 const { homedir } = require('node:os')
@@ -1694,14 +1694,67 @@ function ensureLocal() {
 	})
 }
 
+/**
+ * The window's colours that are not CSS.
+ *
+ * The page draws its own chrome, but two surfaces belong to the operating
+ * system and cannot read `style.css`: the background behind the web contents,
+ * and — on Windows and Linux — the band the caption buttons are painted on.
+ * Every value here is a variable that stylesheet defines (`tools/smoke.mjs`
+ * fails if one stops being one), because a title bar painted `#eceef4` beside a
+ * tab bar painted something else is a seam that only appears on a machine whose
+ * theme is the other one.
+ *
+ * The overlay takes the **bar's** colour rather than the background's: the
+ * buttons sit inside the tab strip, and painting them a different shade leaves
+ * a visible box in the corner of an otherwise uniform bar.
+ */
+const WINDOW_THEMES = {
+	dark: { background: '#15161b', bar: '#1e2028', symbol: '#ececf2' },
+	light: { background: '#fbfbfd', bar: '#eceef4', symbol: '#1a1c23' }
+}
+
+/**
+ * The window colours for the scheme the system is in.
+ * @returns the `WINDOW_THEMES` entry for it.
+ */
+function windowTheme() {
+	return WINDOW_THEMES[nativeTheme.shouldUseDarkColors ? 'dark' : 'light']
+}
+
+/**
+ * Repaint the surfaces the stylesheet cannot reach.
+ *
+ * The window is built from the same table, so this is only the change half: an
+ * operating system that switches while the window is open. The renderer needs no
+ * message — `prefers-color-scheme` is fed from the same value, so its own media
+ * query switches the palette it draws.
+ */
+function applyWindowTheme() {
+	if (mainWindow === undefined || mainWindow.isDestroyed()) return
+	const theme = windowTheme()
+	mainWindow.setBackgroundColor(theme.background)
+	// The height is repeated rather than left out: an update without it is a request
+	// to move the band, and the tab strip is 42 pixels because this one is 40.
+	if (process.platform !== 'darwin') mainWindow.setTitleBarOverlay({ height: 40, color: theme.bar, symbolColor: theme.symbol })
+}
+
+// Registered while the module is loaded rather than in `createWindow`: a window
+// re-created by `activate` must not add a second listener, and the handler already
+// does nothing when there is no window to repaint.
+nativeTheme.on('updated', applyWindowTheme)
+
 /** Build the window. */
 function createWindow() {
+	// Read once, before the window exists: a window opened while the system is
+	// light must not show a dark caption strip until the first theme update.
+	const theme = windowTheme()
 	mainWindow = new BrowserWindow({
 		width: 1280,
 		height: 820,
 		minWidth: 720,
 		minHeight: 480,
-		backgroundColor: '#16161a',
+		backgroundColor: theme.background,
 		show: false,
 		// The window's own icon, which is what the taskbar and Alt+Tab show while the
 		// application is running. Without it they show the Electron binary's icon,
@@ -1714,7 +1767,7 @@ function createWindow() {
 		titleBarStyle: 'hidden',
 		...(process.platform === 'darwin'
 			? { trafficLightPosition: { x: 12, y: 12 } }
-			: { titleBarOverlay: { height: 40, color: '#16161a', symbolColor: '#c9c9cf' } }),
+			: { titleBarOverlay: { height: 40, color: theme.bar, symbolColor: theme.symbol } }),
 		webPreferences: {
 			preload: join(__dirname, 'preload.js'),
 			contextIsolation: true,

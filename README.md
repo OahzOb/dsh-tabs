@@ -57,6 +57,7 @@ and the measurements are in [Keep it out of `$DSH_HOME`](#keep-it-out-of-dsh_hom
 | | |
 | --- | --- |
 | **A tab bar that stays** | The bar *is* the window chrome, so it never scrolls away with the interface it switches. |
+| **Light or dark, from the system** | The bar, the popover, the panels and every terminal follow the desktop's light/dark setting while the window is open — including the two surfaces the OS paints itself, the background behind the page and the caption-button strip. A terminal is recoloured, not rebuilt, so its scrollback survives the switch. |
 | **`Alt+1…9` from anywhere** | Handled in the main process, so the key still arrives with focus deep inside a remote interface — where a listener in the page would never see it. |
 | **The local Harness as a peer** | The same tab semantics for the local Harness and for every remote one, in one window. |
 | **Nothing installed on the far side** | An SSH server and a Node-installed `dsh` are the whole requirement; the remote's own OS picks the port, so a connect cannot collide with a server someone started by hand. |
@@ -234,6 +235,7 @@ each section is a decision that cost something to learn.
 | | |
 | --- | --- |
 | **标签栏常驻** | 标签栏就是窗口边框本身，不会跟着它切换的界面一起滚走。 |
+| **跟随系统明暗** | 标签栏、弹出面板、提示面板和每个终端在窗口打开时实时跟随桌面系统的明暗设置，包括操作系统自己绘制的两处表面：页面背后的底色和标题栏按钮那条带。终端是换调色板而不是重建，切换时滚动历史不会丢。 |
 | **任何位置都能 `Alt+1…9`** | 快捷键在主进程处理，所以焦点在远程界面深处时按键照样到达 —— 页面里的监听器永远看不到那些键。 |
 | **本地 Harness 是对等的** | 本地和每一台远端在同一个窗口里共用同一套标签语义。 |
 | **对端不装任何东西** | 只需要一个 SSH 服务和对端 `PATH` 上用 Node 安装的 `dsh`；端口由**远端**系统自己挑，绝不会和谁手动起的服务撞端口。 |
@@ -1248,6 +1250,65 @@ come back quietly. The palette is the Android client's dark one — including th
 contrast floors that client measures — and keyboard focus, reduced motion and
 narrow-window rules live in `style.css` rather than in inline styles, which the
 renderer's content policy forbids.
+
+### Light, when the system asks for it
+
+**The shell had one palette and the page it hosts had two.** A `dsh web` interface
+is an ordinary Chromium document, so it has always followed the operating system's
+light/dark setting; the window around it did not, because its colours were a single
+`:root` of dark values. On a light desktop that read as a dark bar, a dark terminal
+and a light page inside it — the one thing in the window that was not the same
+application.
+
+Electron feeds `prefers-color-scheme` from `nativeTheme`, and a renderer hears it
+while running. Measured on 44.0.0 with a hidden window, flipping
+`nativeTheme.themeSource` and reading the media query back: `true, changes=0` →
+`false, changes=1` → `true, changes=2`, with no reload anywhere. So the window
+needs no channel of its own to know the scheme — the stylesheet has a second
+`:root` under `@media (prefers-color-scheme: light)`, and `app.js` reads the same
+query for the part CSS cannot reach.
+
+**Two surfaces are not CSS.** The background behind the web contents and the band
+Windows paints the caption buttons on belong to the main process, which cannot read
+a custom property, so `WINDOW_THEMES` in `src/main.js` restates the palette once per
+scheme. They were `#16161a` — which is neither `--bg` nor `--bar` — before this, so
+even a light window would have kept a dark caption strip in one corner. The overlay
+now takes **the bar's** colour rather than the background's, because the buttons sit
+inside the tab strip and a different shade there is a visible box. A `nativeTheme`
+update repaints both with `setBackgroundColor` and `setTitleBarOverlay` without
+touching the page, and `tools/main.mjs` builds a window on a light system and flips
+it after the window exists.
+
+**A terminal is a canvas, so it gets a palette rather than a variable.** `xterm`
+restates both sets in `TERMINAL_THEMES`. A theme change assigns the new object to
+`options.theme`; the emulator is not rebuilt, because it holds the scrollback the
+operator is reading and a pty on the far side. The light ANSI set keeps the hues —
+red is still a failure — and inverts brightness instead, so `white` is a dark grey
+and `brightWhite` a light one; that pair is the one colour in the set that cannot
+clear 4.5:1 on its own background, which is what "bright" means on light paper.
+
+**Contrast is measured, not eyeballed.** On the light palette `--fg` on `--bg` is
+16.5:1, `--dim` on `--bar` 5.8:1, the shortcut hint 4.8:1 and the destructive red
+5.0:1, and every terminal colour clears 4.5:1 except `brightWhite` (3.7:1). The
+dark set is untouched: a pixel comparison of the rendered window against the one
+`HEAD` produced differs in 4,606 of 675,840 pixels (0.68%), and 4,528 of those are
+the scrollbars, which used to be painted near-white in a dark window and now follow
+the palette because `color-scheme` is declared per scheme. That declaration is the
+other half of the change: scrollbars, text fields and the popover's `<select>`
+dropdown are drawn by Chromium, and `color-scheme: light` on a light window is what
+tells it to draw them light.
+
+**The two palettes cannot drift apart quietly.** Every colour is a variable
+declared in both blocks, and `tools/smoke.mjs` reads the stylesheet and fails when a
+colour has no light value — a rule that keeps the dark value in a light window is
+the bug itself. A second check refuses a `WINDOW_THEMES` value that is not one of
+those variables, so the native strip cannot be painted a shade the page does not
+use, and `tools/renderer.mjs` flips the fake media query to watch a live terminal
+recolour without being rebuilt.
+
+The Android client has no light mode, so this is a difference between the two on
+purpose: the dark window is what keeps them the same application, and the light one
+is the desktop following the machine it runs on.
 
 **The icon is generated from a drawing, once per size, and the small rungs come from
 a second drawing.** `assets/icon.svg` says what the application is — a window with a

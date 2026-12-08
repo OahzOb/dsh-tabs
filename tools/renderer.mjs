@@ -270,6 +270,35 @@ function harness(options = {}) {
 		}
 	}
 
+	/**
+	 * `prefers-color-scheme`, which jsdom does not implement at all.
+	 *
+	 * `app.js` asks for it twice — once to pick the palette a terminal is created
+	 * with, once to subscribe — so one object is handed out per query string, the
+	 * way a browser does. `setDark()` flips it and calls the listeners, which is
+	 * what lets the suite watch the canvas repaint without a browser.
+	 */
+	const mediaQueries = new Map()
+	window.matchMedia = (query) => {
+		let entry = mediaQueries.get(query)
+		if (entry === undefined) {
+			entry = {
+				query,
+				matches: false,
+				listeners: [],
+				addEventListener(event, listener) {
+					if (event === 'change') this.listeners.push(listener)
+				},
+				removeEventListener(event, listener) {
+					if (event === 'change') this.listeners = this.listeners.filter((one) => one !== listener)
+				}
+			}
+			entry.matches = options.light === true && query.includes('light')
+			mediaQueries.set(query, entry)
+		}
+		return entry
+	}
+
 	window.eval(rendererSource)
 
 	return {
@@ -311,6 +340,17 @@ function harness(options = {}) {
 		terminalHosts: () => [...window.document.querySelectorAll('.terminal-host')],
 		pushTerminalData(payload) {
 			onTerminalData(payload)
+		},
+		/**
+		 * Switch the system colour scheme, as the operating system does.
+		 * @param dark - true for dark, false for light.
+		 */
+		setDark(dark) {
+			for (const query of mediaQueries.values()) {
+				if (!query.query.includes('prefers-color-scheme')) continue
+				query.matches = query.query.includes('dark') ? dark : !dark
+				for (const listener of [...query.listeners]) listener({ matches: query.matches })
+			}
 		},
 		panels: () => [...window.document.querySelectorAll('.panel')],
 		popover: () => window.document.getElementById('popover')
@@ -1126,6 +1166,38 @@ await test('a terminal tab gets one emulator, attaches once and fits to its host
 	assert.equal(h.terminals.length, 1)
 	assert.equal(h.terminals[0], term)
 	assert.equal(h.calls.filter(([name]) => name === 'terminalAttach').length, 1)
+})
+
+await test('a terminal is drawn in the palette of the system it is on', async () => {
+	// The chrome follows `prefers-color-scheme` in the stylesheet, but xterm paints on
+	// a canvas and cannot read a custom property, so the renderer has to hand it the
+	// matching set. A light window that started a dark terminal was the first thing
+	// this change had to answer for.
+	const light = harness({ state: terminalTabs(), devices: [], light: true })
+	await light.flush()
+	assert.equal(light.terminals.length, 1)
+	assert.equal(light.terminals[0].options.theme.background, '#fbfbfd', 'a light window created a dark terminal')
+
+	const dark = harness({ state: terminalTabs(), devices: [] })
+	await dark.flush()
+	assert.equal(dark.terminals[0].options.theme.background, '#15161b')
+})
+
+await test('a theme change recolours a live terminal instead of rebuilding it', async () => {
+	// A terminal holds the operator's scrollback and a pty on the far side, so the
+	// only thing a theme change may touch is the palette.
+	const h = harness({ state: terminalTabs(), devices: [] })
+	await h.flush()
+	const term = h.terminals[0]
+	assert.equal(term.options.theme.background, '#15161b')
+
+	h.setDark(false)
+	assert.equal(h.terminals.length, 1, 'the terminal was rebuilt for a theme change')
+	assert.equal(h.terminals[0], term)
+	assert.equal(term.options.theme.background, '#fbfbfd', 'the canvas kept the dark palette in a light window')
+
+	h.setDark(true)
+	assert.equal(term.options.theme.background, '#15161b', 'the canvas did not go back')
 })
 
 await test('output is written to the emulator it belongs to', async () => {

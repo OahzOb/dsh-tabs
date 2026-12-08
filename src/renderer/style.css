@@ -10,12 +10,29 @@
  * first run with the renderer console forwarded to the terminal. The platform
  * arrives as a data attribute, which no policy restricts.
  *
- * The palette is the same one the Android client uses in its dark mode, so a
- * machine and a phone look like the same application. It was nudged warmer and
- * a little cooler in the neutrals at the same time as that one was refreshed;
- * the contrast floors the phone measures hold here too.
+ * Two palettes sit below and `prefers-color-scheme` picks between them. That is
+ * the same value the main process reads as `nativeTheme.shouldUseDarkColors`,
+ * which is how the two surfaces the stylesheet cannot reach — the window's own
+ * background and the band Windows paints the caption buttons on — follow the
+ * page instead of staying dark under a light window (`WINDOW_THEMES` in
+ * `main.js`).
+ *
+ * The dark set is the same one the Android client uses, so a machine and a phone
+ * look like the same application. It was nudged warmer and a little cooler in the
+ * neutrals at the same time as that one was refreshed; the contrast floors the
+ * phone measures hold here too. The light set keeps the names and changes only
+ * the values: a light theme is not the dark one inverted, because an accent has
+ * to be darker than the paper rather than lighter than the ink.
+ *
+ * Every colour is a variable declared in both sets, and `tools/smoke.mjs` fails
+ * when one has no light value — a rule that keeps the dark value on a light
+ * system is exactly the bug this pair exists to remove. `color-scheme` is pinned
+ * per palette rather than left to the browser, because scrollbars, text fields
+ * and the popover's `<select>` dropdown are drawn by Chromium and have to agree
+ * with the palette the stylesheet just chose.
  */
 :root {
+	color-scheme: dark;
 	--bg: #15161b;
 	--bar: #1e2028;
 	--tab: #292c35;
@@ -27,10 +44,57 @@
 	--ok: #4ec97a;
 	--warn: #e0a33e;
 	--bad: #e2605e;
+	/* Surfaces that are a shade of another rather than a named role: a text
+	   field, a hovered tab, a pressed control, the fill under a destructive
+	   hover, the banner a detached tab shows, and the greys a dot or a shortcut
+	   hint sits in. They are variables so the light set can answer each one. */
+	--field: #101014;
+	--hover: #2c2c33;
+	--press: #45454f;
+	--danger-fill: #5a3336;
+	--key: #6f6f7a;
+	--dot: #55555f;
+	--banner: #1b1c22;
+	--row-hover: #2f323c;
+	--shadow-popover: 0 18px 48px #0009;
+	--shadow-dialog: 0 18px 50px rgb(0 0 0 / 45%);
+	--scrim: rgb(0 0 0 / 55%);
 	--chrome: 42px;
 	--controls: 138px;
 	--radius: 8px;
 	--ring: #6aa5ffaa;
+}
+
+/* The light set. Measured the way the phone measures the dark one: `--fg` on
+   `--bg` is 16.5:1, `--dim` on `--bar` 5.8:1, the shortcut hint 4.8:1 and the
+   destructive red 5.0:1, so no text in the chrome is below 4.5:1. */
+@media (prefers-color-scheme: light) {
+	:root {
+		color-scheme: light;
+		--bg: #fbfbfd;
+		--bar: #eceef4;
+		--tab: #ffffff;
+		--tab-active: #fbfbfd;
+		--line: #d2d6e0;
+		--fg: #1a1c23;
+		--dim: #565b6b;
+		--accent: #1656c2;
+		--ok: #16713f;
+		--warn: #8a5a00;
+		--bad: #b3262b;
+		--field: #ffffff;
+		--hover: #e3e6ee;
+		--press: #cdd2dd;
+		--danger-fill: #f6dcdc;
+		--key: #636878;
+		--dot: #a8acb8;
+		--banner: #f3f4f8;
+		--row-hover: #e6e9f0;
+		--shadow-popover: 0 18px 48px rgb(20 24 32 / 18%);
+		--shadow-dialog: 0 18px 50px rgb(20 24 32 / 16%);
+		--scrim: rgb(20 24 32 / 35%);
+		--ring: #1656c2;
+	}
 }
 
 /* macOS draws traffic lights on the left, so the right end is free. */
@@ -130,7 +194,7 @@ textarea:focus:not(:focus-visible) {
 }
 
 .tab:hover {
-	background: #2c2c33;
+	background: var(--hover);
 	color: var(--fg);
 }
 
@@ -147,7 +211,7 @@ textarea:focus:not(:focus-visible) {
 }
 
 .tab-key {
-	color: #6f6f7a;
+	color: var(--key);
 	font-size: 10px;
 }
 
@@ -200,14 +264,14 @@ textarea:focus:not(:focus-visible) {
 .tab-close:hover,
 .tab-restart:hover,
 .tab-reap:hover {
-	background: #45454f;
+	background: var(--press);
 	opacity: 1;
 }
 
 /* The destructive control stays distinct even at rest, so a half-seen button
    on a selected tab is not mistaken for the reconnect beside it. */
 .tab-close:hover {
-	background: #5a3336;
+	background: var(--danger-fill);
 }
 
 .dot {
@@ -215,7 +279,7 @@ textarea:focus:not(:focus-visible) {
 	width: 7px;
 	height: 7px;
 	border-radius: 50%;
-	background: #55555f;
+	background: var(--dot);
 }
 
 .dot[data-state='running'] {
@@ -234,7 +298,7 @@ textarea:focus:not(:focus-visible) {
 /* A session that ended on its own is not a failure — `exit` is the normal way a
    terminal finishes — so it gets the idle grey rather than the error red. */
 .dot[data-state='ended'] {
-	background: #6f6f7a;
+	background: var(--key);
 }
 
 @keyframes pulse {
@@ -394,7 +458,7 @@ textarea:focus:not(:focus-visible) {
 	align-items: center;
 	gap: 10px;
 	padding: 8px 12px;
-	background: #1b1c22;
+	background: var(--banner);
 	border-bottom: 1px solid var(--line);
 	color: var(--dim);
 	font-size: 12px;
@@ -446,7 +510,7 @@ textarea:focus:not(:focus-visible) {
 	margin: 0;
 	padding: 12px 14px;
 	overflow: auto;
-	background: #101014;
+	background: var(--field);
 	border: 1px solid var(--line);
 	border-radius: 8px;
 	color: var(--dim);
@@ -489,7 +553,7 @@ textarea:focus:not(:focus-visible) {
 	background: var(--bar);
 	border: 1px solid var(--line);
 	border-radius: 0 0 var(--radius) var(--radius);
-	box-shadow: 0 18px 48px #0009;
+	box-shadow: var(--shadow-popover);
 }
 
 #popover[hidden] {
@@ -557,7 +621,7 @@ textarea:focus:not(:focus-visible) {
 }
 
 .row:hover {
-	background: #2f323c;
+	background: var(--row-hover);
 }
 
 .row-main {
@@ -619,7 +683,7 @@ textarea:focus:not(:focus-visible) {
 	min-width: 0;
 	max-width: none;
 	padding: 5px 6px;
-	background: #101014;
+	background: var(--field);
 	border: 1px solid var(--line);
 	border-radius: 5px;
 	color: var(--dim);
@@ -644,7 +708,7 @@ textarea:focus:not(:focus-visible) {
 .address-editor textarea,
 form textarea {
 	padding: 6px 9px;
-	background: #101014;
+	background: var(--field);
 	border: 1px solid var(--line);
 	border-radius: 6px;
 	color: var(--fg);
@@ -662,7 +726,7 @@ form {
 
 form input {
 	padding: 6px 9px;
-	background: #101014;
+	background: var(--field);
 	border: 1px solid var(--line);
 	border-radius: 6px;
 	color: var(--fg);
@@ -729,7 +793,7 @@ form button:hover {
 /* A select is a form control like the inputs beside it, and has to look like one. */
 form select {
 	padding: 6px 9px;
-	background: #101014;
+	background: var(--field);
 	border: 1px solid var(--line);
 	border-radius: 6px;
 	color: var(--fg);
@@ -754,7 +818,7 @@ form select:focus {
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	background: rgb(0 0 0 / 55%);
+	background: var(--scrim);
 }
 
 .password-dialog {
@@ -765,7 +829,7 @@ form select:focus {
 	background: var(--bar);
 	border: 1px solid var(--line);
 	border-radius: 10px;
-	box-shadow: 0 18px 50px rgb(0 0 0 / 45%);
+	box-shadow: var(--shadow-dialog);
 }
 
 .password-dialog h2 {
@@ -780,7 +844,7 @@ form select:focus {
 
 .password-dialog input {
 	padding: 7px 9px;
-	background: #101014;
+	background: var(--field);
 	border: 1px solid var(--line);
 	border-radius: 6px;
 	color: var(--fg);
